@@ -1,0 +1,131 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rust-core:
+    name: Build Rust Core (all platforms)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            artifact: librusek_rust-linux-x86_64
+          - target: aarch64-linux-android
+            artifact: librusek_rust-android-aarch64
+          - target: x86_64-pc-windows-gnu
+            artifact: librusek_rust-windows-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            target/${{ matrix.target }}/release/liblibrusek_rust.a
+            target/${{ matrix.target }}/release/liblibrusek_rust.so
+
+  linux-native:
+    name: Linux Native Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --release
+          mkdir -p release/lib
+          cp target/release/liblibrusek_rust.so release/lib/
+          cp -r app/linux release/
+          cp app/lib release/lib-app
+          tar czf librusek-linux-x86_64.tar.gz release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: librusek-linux-x86_64.tar.gz
+
+  windows-native:
+    name: Windows Native Package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --release
+          mkdir release
+          Copy-Item target/release/librusek_rust.dll release/
+          Copy-Item app/windows release/windows
+          Compress-Archive -Path release -DestinationPath librusek-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: librusek-windows-x86_64.zip
+
+  macos-native:
+    name: macOS Native Package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p release
+          lipo -create target/aarch64-apple-darwin/release/liblibrusek_rust.dylib target/x86_64-apple-darwin/release/liblibrusek_rust.dylib -output release/liblibrusek_rust.dylib
+          cp -r app/macos release/macos
+          tar czf librusek-macos.tar.gz release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-package
+          path: librusek-macos.tar.gz
+
+  ios-native:
+    name: iOS Static Library
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - run: |
+          cargo build --release --target aarch64-apple-ios
+          mkdir -p release
+          cp target/aarch64-apple-ios/release/liblibrusek_rust.a release/
+          cp -r app/ios release/ios
+          tar czf librusek-ios.tar.gz release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-package
+          path: librusek-ios.tar.gz
+
+  publish:
+    name: Publish Release
+    runs-on: ubuntu-latest
+    needs: [linux-native, windows-native, macos-native, ios-native]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: artifacts/**/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

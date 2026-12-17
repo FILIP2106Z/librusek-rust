@@ -1,6 +1,8 @@
 use reqwest::{Client, ClientBuilder, cookie::Jar};
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
 use thiserror::Error;
 use tokio::runtime::Runtime;
 
@@ -12,8 +14,6 @@ pub enum LibrusError {
     InvalidCredentials,
     #[error("API error: {0}")]
     Api(String),
-    #[error("Maintenance or server error")]
-    Maintenance,
 }
 
 pub struct LibrusClient {
@@ -31,20 +31,10 @@ impl LibrusClient {
         Self { client }
     }
 
-    /// Logs in using Librus Synergia credentials, bypassing the mobile paywall
-    /// by using the web/OAuth flow (`client_id=46`) and refreshing the gateway session.
     pub async fn login(&self, login: &str, pass: &str) -> Result<(), LibrusError> {
-        // Step 1: Initialize portal session
-        let _ = self.client.get("https://synergia.librus.pl/loguj/portalRodzina")
-            .send()
-            .await?;
+        let _ = self.client.get("https://synergia.librus.pl/loguj/portalRodzina").send().await?;
 
-        // Step 2: OAuth Login POST
-        let params = [
-            ("action", "login"),
-            ("login", login),
-            ("pass", pass),
-        ];
+        let params = [("action", "login"), ("login", login), ("pass", pass)];
         let resp = self.client.post("https://api.librus.pl/OAuth/Authorization?client_id=46")
             .form(&params)
             .header("X-Requested-With", "XMLHttpRequest")
@@ -56,16 +46,9 @@ impl LibrusClient {
             return Err(LibrusError::InvalidCredentials);
         }
 
-        // Step 3: 2FA / redirect handling
-        let _ = self.client.get("https://api.librus.pl/OAuth/Authorization/2FA?client_id=46")
-            .send()
-            .await?;
+        let _ = self.client.get("https://api.librus.pl/OAuth/Authorization/2FA?client_id=46").send().await?;
 
-        // Step 4: Refresh gateway token (sets oauth_token cookie)
-        let token_resp = self.client.get("https://synergia.librus.pl/refreshToken")
-            .send()
-            .await?;
-
+        let token_resp = self.client.get("https://synergia.librus.pl/refreshToken").send().await?;
         if token_resp.status() != 200 {
             return Err(LibrusError::Api("Failed to acquire gateway token".into()));
         }
@@ -73,215 +56,93 @@ impl LibrusClient {
         Ok(())
     }
 
-    /// Fetches user info
-    pub async fn get_me(&self) -> Result<serde_json::Value, LibrusError> {
-        let resp = self.client.get("https://synergia.librus.pl/gateway/api/2.0/Me")
-            .header("Accept", "application/json")
-            .send()
-            .await?;
-        Ok(resp.json::<serde_json::Value>().await?)
-    }
-
-    /// Fetches all grades from the internal API 2.0 (full features, no paywall).
     pub async fn get_grades(&self) -> Result<serde_json::Value, LibrusError> {
         let resp = self.client.get("https://synergia.librus.pl/gateway/api/2.0/Grades")
             .header("Accept", "application/json")
             .send()
             .await?;
-
         if resp.status() == 401 {
             return Err(LibrusError::Api("Unauthorized / Session expired".into()));
         }
-
-        let json = resp.json::<serde_json::Value>().await?;
-        Ok(json)
+        Ok(resp.json::<serde_json::Value>().await?)
     }
 
-    /// Fetches timetable
-    pub async fn get_timetable(&self, week_start: &str) -> Result<serde_json::Value, LibrusError> {
-        let resp = self.client.get(format!("https://synergia.librus.pl/gateway/api/2.0/Timetables?weekStart={}", week_start))
-            .header("Accept", "application/json")
-            .send()
-            .await?;
-
-        let json = resp.json::<serde_json::Value>().await?;
-        Ok(json)
-    }
-
-    /// Fetches attendances
-    pub async fn get_attendances(&self) -> Result<serde_json::Value, LibrusError> {
-        let resp = self.client.get("https://synergia.librus.pl/gateway/api/2.0/Attendances")
-            .header("Accept", "application/json")
-            .send()
-            .await?;
-
-        let json = resp.json::<serde_json::Value>().await?;
-        Ok(json)
-    }
-
-    /// Fetches lucky number
     pub async fn get_lucky_number(&self) -> Result<serde_json::Value, LibrusError> {
         let resp = self.client.get("https://synergia.librus.pl/gateway/api/2.0/LuckyNumbers")
             .header("Accept", "application/json")
             .send()
             .await?;
-
-        let json = resp.json::<serde_json::Value>().await?;
-        Ok(json)
-    }
-
-    /// Fetches school notices / announcements
-    pub async fn get_school_notices(&self) -> Result<serde_json::Value, LibrusError> {
-        let resp = self.client.get("https://synergia.librus.pl/gateway/api/2.0/SchoolNotices")
-            .header("Accept", "application/json")
-            .send()
-            .await?;
-
-        let json = resp.json::<serde_json::Value>().await?;
-        Ok(json)
+        Ok(resp.json::<serde_json::Value>().await?)
     }
 }
 
 // ---------------------------------------------------------------------------
-// JNI INTERFACE FOR ANDROID INTEGRATION
+// GLOBAL STATE (Safe)
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "jni")]
-use jni::JNIEnv;
-#[cfg(feature = "jni")]
-use jni::objects::{JClass, JString};
-#[cfg(feature = "jni")]
-use jni::sys::jstring;
-
-static mut GLOBAL_CLIENT: Option<Arc<LibrusClient>> = None;
-static mut RUNTIME: Option<Runtime> = None;
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static CLIENT: OnceLock<Arc<LibrusClient>> = OnceLock::new();
 
 fn get_rt() -> &'static Runtime {
-    unsafe {
-        if RUNTIME.is_none() {
-            RUNTIME = Some(Runtime::new().unwrap());
-        }
-        RUNTIME.as_ref().unwrap()
-    }
+    RUNTIME.get_or_init(|| Runtime::new().expect("Failed to create Tokio runtime"))
 }
 
 fn get_client() -> &'static Arc<LibrusClient> {
-    unsafe {
-        if GLOBAL_CLIENT.is_none() {
-            GLOBAL_CLIENT = Some(Arc::new(LibrusClient::new()));
-        }
-        GLOBAL_CLIENT.as_ref().unwrap()
-    }
+    CLIENT.get_or_init(|| Arc::new(LibrusClient::new()))
 }
 
+// ---------------------------------------------------------------------------
+// C-FFI INTERFACE
+// ---------------------------------------------------------------------------
+
 #[no_mangle]
-pub extern "system" fn Java_com_example_librusek_LibrusBridge_login(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JClass,
-    login: jni::objects::JString,
-    pass: jni::objects::JString,
-) -> jni::sys::jstring {
-    let login_str: String = env.get_string(&login).expect("Couldn't get java string!").into();
-    let pass_str: String = env.get_string(&pass).expect("Couldn't get java string!").into();
+pub extern "C" fn librus_login(login: *const c_char, pass: *const c_char) -> *mut c_char {
+    let login_str = unsafe { CStr::from_ptr(login).to_string_lossy().into_owned() };
+    let pass_str = unsafe { CStr::from_ptr(pass).to_string_lossy().into_owned() };
 
-    let rt = get_rt();
-    let client = get_client();
-
-    let result = rt.block_on(async {
-        client.login(&login_str, &pass_str).await
+    let res = get_rt().block_on(async {
+        get_client().login(&login_str, &pass_str).await
     });
 
-    let res_json = match result {
+    let json = match res {
         Ok(_) => serde_json::json!({ "success": true }),
         Err(e) => serde_json::json!({ "success": false, "error": e.to_string() }),
     };
 
-    let output = env.new_string(res_json.to_string()).expect("Couldn't create java string!");
-    output.into_raw()
+    CString::new(json.to_string()).unwrap().into_raw()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_librusek_LibrusBridge_getGrades(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JClass,
-) -> jni::sys::jstring {
-    let rt = get_rt();
-    let client = get_client();
-
-    let result = rt.block_on(async {
-        client.get_grades().await
+pub extern "C" fn librus_get_grades() -> *mut c_char {
+    let res = get_rt().block_on(async {
+        get_client().get_grades().await
     });
 
-    let res_json = match result {
+    let json = match res {
         Ok(v) => serde_json::json!({ "success": true, "data": v }),
         Err(e) => serde_json::json!({ "success": false, "error": e.to_string() }),
     };
 
-    let output = env.new_string(res_json.to_string()).expect("Couldn't create java string!");
-    output.into_raw()
+    CString::new(json.to_string()).unwrap().into_raw()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_librusek_LibrusBridge_getTimetable(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JClass,
-    week_start: jni::objects::JString,
-) -> jni::sys::jstring {
-    let week_start_str: String = env.get_string(&week_start).expect("Couldn't get java string!").into();
-    let rt = get_rt();
-    let client = get_client();
-
-    let result = rt.block_on(async {
-        client.get_timetable(&week_start_str).await
+pub extern "C" fn librus_get_lucky_number() -> *mut c_char {
+    let res = get_rt().block_on(async {
+        get_client().get_lucky_number().await
     });
 
-    let res_json = match result {
+    let json = match res {
         Ok(v) => serde_json::json!({ "success": true, "data": v }),
         Err(e) => serde_json::json!({ "success": false, "error": e.to_string() }),
     };
 
-    let output = env.new_string(res_json.to_string()).expect("Couldn't create java string!");
-    output.into_raw()
+    CString::new(json.to_string()).unwrap().into_raw()
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_librusek_LibrusBridge_getAttendances(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JClass,
-) -> jni::sys::jstring {
-    let rt = get_rt();
-    let client = get_client();
-
-    let result = rt.block_on(async {
-        client.get_attendances().await
-    });
-
-    let res_json = match result {
-        Ok(v) => serde_json::json!({ "success": true, "data": v }),
-        Err(e) => serde_json::json!({ "success": false, "error": e.to_string() }),
-    };
-
-    let output = env.new_string(res_json.to_string()).expect("Couldn't create java string!");
-    output.into_raw()
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_example_librusek_LibrusBridge_getLuckyNumber(
-    mut env: jni::JNIEnv,
-    _class: jni::objects::JClass,
-) -> jni::sys::jstring {
-    let rt = get_rt();
-    let client = get_client();
-
-    let result = rt.block_on(async {
-        client.get_lucky_number().await
-    });
-
-    let res_json = match result {
-        Ok(v) => serde_json::json!({ "success": true, "data": v }),
-        Err(e) => serde_json::json!({ "success": false, "error": e.to_string() }),
-    };
-
-    let output = env.new_string(res_json.to_string()).expect("Couldn't create java string!");
-    output.into_raw()
+pub extern "C" fn librus_free_string(s: *mut c_char) {
+    if !s.is_null() {
+        unsafe { let _ = CString::from_raw(s); }
+    }
 }
