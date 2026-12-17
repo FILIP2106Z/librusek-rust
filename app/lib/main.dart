@@ -19,7 +19,6 @@ class LibrusekApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Dynamic Color (Monet) implementation
     return DynamicColorBuilder(
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
         ColorScheme lightColorScheme;
@@ -29,7 +28,6 @@ class LibrusekApp extends StatelessWidget {
           lightColorScheme = lightDynamic.harmonized();
           darkColorScheme = darkDynamic.harmonized();
         } else {
-          // Fallback if platform does not support Monet (e.g. older Android, or some desktops)
           lightColorScheme = ColorScheme.fromSeed(seedColor: Colors.deepPurple);
           darkColorScheme = ColorScheme.fromSeed(
             seedColor: Colors.deepPurple,
@@ -72,12 +70,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   final _loginController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  @override
-  void initState() {
-    super.initState();
-    // In a real app, we would check for saved credentials here
-  }
-
   void _handleLogin() async {
     setState(() => _loading = true);
     try {
@@ -115,7 +107,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       final lucky = NativeBridge.callAndFree(() => NativeBridge.getLuckyNumber());
       final grades = NativeBridge.callAndFree(() => NativeBridge.getGrades());
       setState(() {
-        _luckyNumber = jsonDecode(lucky)['data']?['LuckyNumber']?.toString() ?? "Brak";
+        final decoded = jsonDecode(lucky);
+        _luckyNumber = decoded['data']?[0]?['LuckyNumber']?.toString() ?? "Brak";
         _gradesJson = grades;
       });
     } catch (e) {
@@ -129,45 +122,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = MediaQuery.of(context).size.width > 600;
-
     if (!_isLoggedIn) {
-      return Scaffold(
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32.0),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.school, size: 64),
-                  const SizedBox(height: 24),
-                  const Text('Zaloguj się do Librusek', textAlign: TextAlign.center, style: TextStyle(fontSize: 24)),
-                  const SizedBox(height: 32),
-                  TextField(
-                    controller: _loginController,
-                    decoration: const InputDecoration(labelText: 'Login', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _passwordController,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'Hasło', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton(
-                    onPressed: _loading ? null : _handleLogin,
-                    child: _loading ? const CircularProgressIndicator() : const Text('Zaloguj'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
+      return _buildLoginScreen();
     }
+
+    final isDesktop = MediaQuery.of(context).size.width > 600;
 
     final pages = [
       _buildDashboard(),
@@ -177,7 +136,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     ];
 
     if (isDesktop) {
-      // Desktop Layout (Navigation Rail for fast navigation)
       return Scaffold(
         body: Row(
           children: [
@@ -199,7 +157,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       );
     }
 
-    // Mobile Layout (Material You Bottom Navigation)
     return Scaffold(
       body: pages[_selectedIndex],
       bottomNavigationBar: NavigationBar(
@@ -215,22 +172,75 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     );
   }
 
+  Widget _buildLoginScreen() {
+    return Scaffold(
+      body: Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 400),
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(Icons.school, size: 80, color: Colors.deepPurple),
+              const SizedBox(height: 24),
+              Text(
+                'Librusek',
+                style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.bold,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 32),
+              TextField(
+                controller: _loginController,
+                decoration: const InputDecoration(
+                  labelText: 'Login Synergia',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.person_outline),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _passwordController,
+                decoration: const InputDecoration(
+                  labelText: 'Hasło',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.lock_outline),
+                ),
+                obscureText: true,
+              ),
+              const SizedBox(height: 24),
+              _loading
+                ? const Center(child: CircularProgressIndicator())
+                : FilledButton(
+                    onPressed: _handleLogin,
+                    child: const Text('Zaloguj'),
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDashboard() {
     return Scaffold(
-      appBar: AppBar(title: const Text('Librusek')),
+      appBar: AppBar(title: const Text('Start')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Card(
             elevation: 0,
-            color: Theme.of(context).colorScheme.surfaceVariant,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(24),
               child: Column(
                 children: [
                   Text('Szczęśliwy Numerek', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 8),
-                  Text(_luckyNumber, style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                  Text(_luckyNumber, style: Theme.of(context).textTheme.displayLarge?.copyWith(
                     color: Theme.of(context).colorScheme.primary,
                     fontWeight: FontWeight.bold,
                   )),
@@ -251,22 +261,22 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   Widget _buildGradesView() {
     return Scaffold(
-      appBar: AppBar(title: const Text('Oceny (Pełne API)')),
-      body: Center(child: Text(_gradesJson.isEmpty ? 'Brak danych' : 'Dane pobrane!')),
+      appBar: AppBar(title: const Text('Oceny')),
+      body: Center(child: Text(_gradesJson.isEmpty ? 'Brak danych' : 'Dane pobrane pomyślnie!')),
     );
   }
 
   Widget _buildTimetableView() {
     return Scaffold(
       appBar: AppBar(title: const Text('Plan Lekcji')),
-      body: const Center(child: Text('Plan Lekcji')),
+      body: const Center(child: Text('Moduł w budowie')),
     );
   }
 
   Widget _buildSettingsView() {
     return Scaffold(
       appBar: AppBar(title: const Text('Ustawienia')),
-      body: const Center(child: Text('Ustawienia konta')),
+      body: const Center(child: Text('Wersja 1.0.0 (Rust Core)')),
     );
   }
 }
