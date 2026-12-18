@@ -9,7 +9,7 @@ void main() {
   try {
     NativeBridge.init();
   } catch (e) {
-    print("Warning: Native bridge not loaded: $e");
+    // Native bridge may be unavailable in dev/test environments.
   }
   runApp(const LibrusekApp());
 }
